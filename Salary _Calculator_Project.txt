@@ -1,0 +1,281 @@
+Salary_Calculator_Project
+
+
+╔═══════════════╗
+║ _П Р О Е К Т_ ║
+╚═══════════════╝
+
+
+	Техническое задание (ТЗ) на Python-программу для расчёта заработной платы в Израиле.
+
+1) Цель и результат
+Создать модуль и/или CLI-утилиту, которая по входным данным сотрудника и табелю считает:
+Netto (чистая зарплата к выплате)
+Расшифровку удержаний и начислений:
+мас ахнасá (מס הכנסה), биту́ах леуми́ (ביטוח לאומי) + здравстрах, пенсионные (קרן פנסיה), кэ́рен hиштальму́т (קרן השתלמות), профсоюз/касса, алименты и т.д.
+Работодателя: начисления работодателя (пособия/отчисления), питу́йим (פיצויים — 8.33%), взносы работодателя в пенсионный фонд и HIS.
+Вывод — детальный отчёт (консоль/JSON/CSV), пригодный для печати и отправки.
+
+2) Основные термины (для модели)
+Брутто (Gross) — оклад + доплаты + стоимость натуральных льгот (до налогообложения).
+Облагаемый доход — брутто минус допускаемые вычеты (лимитируемые), плюс облагаемые бенефиты.
+Никудей зикуй (נקודות זיכוי) — налоговые кредитные пункты.
+Битуах леуми (ביטוח לאומי) — национальное страхование + медстрах (взимается по ступеням).
+Пенсия (קרן פנסיה) — обычно: работник ~6%, работодатель ~6.5%, + пицуим 8.33% (конфигурируемо).
+Керен hиштальмут — работник ~2.5%, работодатель ~7.5% (лимиты и налогообложение — конфиг).
+
+3) Область применения и допущения
+Наёмные сотрудники (часовая/месячная оплата), одна или несколько смен, сверхурочные, ночные, шаббат/праздники.
+Ставки налогов, лимиты, стоимость 1 кредитного пункта не захардкожены — берутся из конфига rates.yaml/json.
+Разные статусы: резидент/нерезидент, семейное положение, дети, аля и т.д. — через параметры и правила в конфиге.
+
+4) Входные данные (обязательные/опциональные)
+Ввод — через CLI-параметры или JSON:
+Идентификация
+employee_id, full_name, resident_status (resident/nonresident), city (для надбавок, если есть)
+Рабочее время
+base_salary (месячный оклад) или hourly_rate + табель:
+regular_hours
+overtime_hours_tier1 (первые 2 часа/день, коэфф. 1.25 — конфиг)
+overtime_hours_tier2 (последующие, коэфф. 1.5 — конфиг)
+night_hours (коэфф. из конфига)
+shabbat_hours / holiday_hours (коэфф. из конфига)
+days_worked, sick_days, vacation_days (правила оплаты — конфиг)
+Налоги и кредиты
+tax_credits_points (сумма пунктов)
+Доп. кредиты: children_under_6, single_parent, olim_hadashim_years, disabled, и т.п. (переведутся в пункты по правилам из конфига)
+
+Взносы и фонды
+	pension_employee_rate, pension_employer_rate, pitzuim_rate (по умолчанию — из конфига)
+	hishtalmut_employee_rate, hishtalmut_employer_rate
+	Флаги: union_member, education_fund, car_benefit_monthly_value, meal_card_value, др.
+
+Прочее
+	loan_garnishment, child_support, other_deductions (список статей)
+	year, month — для выбора актуального набора правил
+
+5) Вычислительный конвейер (порядок шагов)
+Базовый доход:
+Если base_salary — берём его. Если почасовой — считаем:
+base_pay = hourly_rate * regular_hours
+надбавки: overtime_tier1 = hourly_rate * coef_t1 * hours_t1, и т.д.
+Бенефиты/натуральные льготы (облагаемые/необлагаемые по конфигу)
+Прим.: служебный авто, телефон, питание — добавляются в брутто с учётом налоговой природы.
+Брутто = базовый доход + надбавки + облагаемые бенефиты.
+Вычеты до налогообложения (если применимо и разрешено): часть пенсионных взносов работника, HIS — по лимитам (конфиг-правила).
+Облагаемый доход для מס הכנסה = брутто − допустимые вычеты.
+
+Налог на доход (מס הכנסה)
+Ступени и ставки — из rates[year].income_tax.brackets.
+Применить никудей зикуй: tax_due = max( progressive_tax − credits_value, 0 ).
+Где credits_value = tax_credit_point_value * effective_points.
+Битуах леуми + здравстрах (ביטוח לאומי)
+Рассчитать по ступеням BL (низкая/высокая) из конфига, с учётом потолков.
+
+Пенсия / Hishtalmut
+Удержания работника: pension_employee = min(rate * base_for_pension, cap)
+Начисления работодателя: pension_employer, pitzuim, hishtalmut_employer.
+Проверить лимиты (если превышены — часть может облагаться НДФЛ, конфиг-правила).
+Прочие удержания (профсоюз, алименты, займы, штрафы) — по очереди из списка.
+Netto = Gross − (income_tax + bituach_leumi + pension_employee + hishtalmut_employee + other_deductions).
+Стоимость работодателя = Gross + employer_contributions (не выплачивается сотруднику, но важно для отчёта).
+
+6) Конфигурация (пример схемы)
+Файл rates-IL-2025.yaml (или JSON). Пример структуры:
+year: 2025
+currency: "ILS"
+rounding:
+  income_tax: 0.01
+  net: 0.01
+
+income_tax:
+  credit_point_value_month: 0        # подставить актуальную сумму
+  brackets:                          # месячные или годовые — указать в конфиге
+    - { up_to: 0, rate: 0.00 }       # заполнить
+    - { up_to: 0, rate: 0.00 }
+  credits:
+    base_points_resident: 2.25
+    rules:
+      children_under_6_per_child: 0.5
+      single_parent: 1.0
+      olim_hadashim_first_18m: 3.0
+      disabled_severe: 2.0
+      # и т.д.
+
+bituach_leumi:
+  brackets:
+    - { up_to: 0, employee_rate: 0.00, employer_rate: 0.00 }
+    - { up_to: 0, employee_rate: 0.00, employer_rate: 0.00 }
+  max_base: 0
+
+overtime:
+  tier1_coef: 1.25
+  tier2_coef: 1.5
+  night_coef: 1.0             # при необходимости
+  shabbat_coef: 1.5
+  holiday_coef: 1.5
+
+pension:
+  base_percent_employee: 0.06
+  base_percent_employer: 0.065
+  pitzuim_percent: 0.0833
+  base_definition: "base_salary"   # или "gross" / "regular_hours*hourly_rate"
+  employee_tax_deduction_rules:
+    max_base: 0                    # лимиты
+    deductible_percent: 0.0
+
+hishtalmut:
+  employee_percent: 0.025
+  employer_percent: 0.075
+  max_base: 0
+  taxability_above_limit: true
+
+benefits:
+  car_benefit:
+    taxable: true
+    monthly_value_table: []        # по моделям/стоимостям
+  meal_card:
+    taxable_percent: 1.0           # 1.0 = полностью облагается
+
+
+
+
+7) Архитектура кода
+
+Пакет: ilpayroll/
+models.py — dataclasses: Employee, Timesheet, PayrollInputs, PayrollResult, BreakdownItem.
+rules.py — загрузка и валидация конфига (pydantic/voluptuous), интерфейс RatesProvider.
+calculators/
+gross.py — оклад, табель, надбавки, бенефиты → Gross.
+tax_il.py — מס הכנסה (прогрессия + кредиты).
+bituach_leumi.py — взносы по ступеням.
+pension.py — пенсионные/пицуим (emp/er).
+hishtalmut.py — КШ (emp/er).
+deductions.py — прочие удержания.
+net.py — агрегатор: Gross → Netto.
+render/
+console.py — таблица в консоли.
+export.py — JSON/CSV.
+(опционально) pdf.py — красивый расчётный лист (WeasyPrint/ReportLab).
+cli.py — входная точка (Typer/argparse).
+__init__.py
+
+8) API (примерные сигнатуры)
+PayrollResult должен содержать:
+@dataclass
+class PayrollInputs:
+    year: int
+    month: int
+    base_salary: float | None
+    hourly_rate: float | None
+    regular_hours: float = 0
+    overtime_hours_tier1: float = 0
+    overtime_hours_tier2: float = 0
+    night_hours: float = 0
+    shabbat_hours: float = 0
+    holiday_hours: float = 0
+    tax_credit_points: float = 0.0
+    resident: bool = True
+    children_under6: int = 0
+    single_parent: bool = False
+    olim_hadashim_months: int = 0
+    disabled_severe: bool = False
+    pension_employee_rate: float | None = None
+    pension_employer_rate: float | None = None
+    pitzuim_rate: float | None = None
+    hishtalmut_employee_rate: float | None = None
+    hishtalmut_employer_rate: float | None = None
+    car_benefit_value: float = 0.0
+    meal_card_value: float = 0.0
+    union_dues: float = 0.0
+    other_deductions: list[tuple[str, float]] = field(default_factory=list)
+def calculate_payroll(inputs: PayrollInputs, rates: RatesProvider) -> PayrollResult: ...
+
+gross, taxable_income, income_tax, credits_applied_value,
+bituach_leumi_employee, bituach_leumi_employer,
+pension_employee, pension_employer, pitzuim,
+hishtalmut_employee, hishtalmut_employer,
+other_deductions_total, net_pay, employer_cost_total,
+и детализированный список breakdown (имя статьи, база, ставка, сумма, комментарий).
+
+9) CLI (пример)
+ilpayroll calc --year 2025 --month 9 \
+  --base-salary 12000 \
+  --tax-credit-points 2.25 \
+  --pension-employee-rate 0.06 \
+  --pension-employer-rate 0.065 \
+  --pitzuim-rate 0.0833 \
+  --his-employee-rate 0.025 --his-employer-rate 0.075 \
+  --car-benefit-value 1800 \
+  --export json --out payslip_2025-09_emp123.json
+
+10) Правила округления и порядок применения. Округлять налог/взносы до агорот (0.01 ILS), правила — в конфиге. Порядок строго фиксирован (см. §5). Валидация: отрицательные часы/ставки → ошибка; конфликт base_salary и hourly_rate → выбор одного режима.
+
+11) Локализация/языки. Вывод по умолчанию: ru. Поддержать i18n (ru/he/en). При выводе ивритских терминов — давать в скобках написание: мас ахнаса (מס הכנסה), битуах леуми (ביטוח לאומי) и т.д.
+
+12) Тесты (минимальный набор). Юнит-тесты для каждой ступени налога, BL, пенсии (границы/потолки, нулевые и экстремальные кейсы). Снапшоты итогового payslip для фиксированного набора входов (чтобы отлавливать регрессии при смене ставок).
+
+13) Примеры I/O
+Вход (JSON):
+{
+  "year": 2025,
+  "month": 9,
+  "base_salary": 12000,
+  "tax_credit_points": 2.25,
+  "resident": true,
+  "children_under6": 1,
+  "overtime_hours_tier1": 4,
+  "overtime_hours_tier2": 2,
+  "car_benefit_value": 1800,
+  "pension_employee_rate": 0.06,
+  "pension_employer_rate": 0.065,
+  "pitzuim_rate": 0.0833,
+  "hishtalmut_employee_rate": 0.025,
+  "hishtalmut_employer_rate": 0.075
+}
+
+14) Нефункциональные требования.
+Python 3.11+; типы (mypy), black/ruff.
+Зависимости: pydantic (или pydantic-settings) для конфигов, typer для CLI, (опц.) jinja2+weasyprint для PDF.
+Производительность — расчёт < 50 мс на кейс.
+Логи: INFO — итог, DEBUG — подробная формула каждого шага.
+
+15) Расширения (по желанию)
+Ежемесячная агрегация (годовой отчёт): суммирование налогов/взносов YTD.
+Импорт табеля из CSV/Excel.
+Экспорт в формат бухгалтерии (например, salaries_YYYYMM.csv).
+Простая GUI-формочка (Streamlit/PyQt) с выпадающими списками.
+
+
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+"""
+Project: ВР-116_HW_14_Simkha_Freilakh
+Author:  Simkha Freilakh
+Date:    2025-09-11
+Description:
+    Программа для расчёта заработной платы в Израиле.
+    Поддерживает:
+    - расчёт брутто (gross) и нетто (netto);
+    - удержания: מס הכנסה (мас ахнаса), ביטוח לאומי (битуах леуми),
+      пенсионные фонды, קרן השתלמות (кэрен hиштальмут);
+    - вывод детализированного отчёта в консоль.
+"""
+
+# ВР-116 — Домашнее задание №14
+### Автор: Simkha Freilakh
+## Описание
+Программа на Python для расчёта заработной платы в Израиле.  
+Функциональность:
+- Поддержка окладной и почасовой оплаты.
+- Расчёт налогов и социальных взносов.
+- Поддержка пенсионных фондов и קרן השתלמות.
+- Вывод детализированного payslip в консоль.
+## Запуск
+```bash
+python ilpayroll.py --year 2025 --month 9 --base-salary 12000 --tax-credit-points 2.25
+
+
+
+
+
+
